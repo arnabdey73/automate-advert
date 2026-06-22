@@ -1,0 +1,7 @@
+{
+  "packageSchemaVersion": "1.0",
+  "flowDefinition": {
+    "displayName": "Advanced Authenticated Web Scraping",
+    "description": "Automated scraping for authenticated portals like TendSign"
+  }
+}

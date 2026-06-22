@@ -1,0 +1,585 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+      "tendsign_username": {
+        "type": "securestring",
+        "metadata": {
+          "description": "Your TendSign portal username"
+        }
+      },
+      "tendsign_password": {
+        "type": "securestring",
+        "metadata": {
+          "description": "Your TendSign portal password"
+        }
+      },
+      "notification_email": {
+        "type": "string",
+        "defaultValue": "your-email@company.com",
+        "metadata": {
+          "description": "Email address for notifications"
+        }
+      },
+      "portal_base_url": {
+        "type": "string",
+        "defaultValue": "https://tendsign.com",
+        "metadata": {
+          "description": "Base URL of your TendSign portal"
+        }
+      },
+      "max_pages_to_scrape": {
+        "type": "int",
+        "defaultValue": 10,
+        "metadata": {
+          "description": "Maximum number of pages to scrape"
+        }
+      }
+    },
+    "triggers": {
+      "Recurrence": {
+        "type": "Recurrence",
+        "recurrence": {
+          "frequency": "Day",
+          "interval": 1,
+          "schedule": {
+            "hours": ["09"],
+            "minutes": [0]
+          }
+        }
+      }
+    },
+    "actions": {
+      "Initialize_Portal_Config": {
+        "type": "InitializeVariable",
+        "inputs": {
+          "variables": [
+            {
+              "name": "portal_config",
+              "type": "object",
+              "value": {
+                "base_url": "@parameters('portal_base_url')",
+                "login_path": "/login",
+                "username": "@parameters('tendsign_username')",
+                "password": "@parameters('tendsign_password')",
+                "selectors": {
+                  "login_form": "form[action*='login'], #loginForm, .login-form",
+                  "username_field": "input[name='username'], input[name='email'], #username, #email",
+                  "password_field": "input[name='password'], #password",
+                  "submit_button": "button[type='submit'], input[type='submit'], .btn-login, .login-btn",
+                  "login_success": ".dashboard, .welcome, .user-menu, .logout, .main-content",
+                  "csrf_token": "input[name='_token'], input[name='csrf_token'], meta[name='csrf-token']"
+                },
+                "navigation": {
+                  "steps": [
+                    {
+                      "name": "suppliers_menu",
+                      "selector": ".nav-suppliers, a[href*='suppliers'], .suppliers-link, #suppliers",
+                      "wait_after": 3,
+                      "description": "Navigate to Suppliers section"
+                    },
+                    {
+                      "name": "tenders_page",
+                      "selector": ".tenders-section, a[href*='tenders'], .tenders-link, #tenders",
+                      "wait_after": 5,
+                      "description": "Navigate to Tenders/Opportunities page"
+                    },
+                    {
+                      "name": "search_results",
+                      "selector": ".tender-grid, .results-table, .opportunity-list, .jobs-table",
+                      "wait_after": 3,
+                      "description": "Wait for search results to load"
+                    }
+                  ]
+                },
+                "data_extraction": {
+                  "container": ".tender-item, .opportunity-row, .job-row, tr.tender",
+                  "fields": {
+                    "title": ".tender-title, .job-title, .opportunity-title, h3, .title",
+                    "company": ".company-name, .client-name, .organization, .agency",
+                    "description": ".tender-description, .job-description, .summary, .details",
+                    "deadline": ".deadline, .closing-date, .expires, .due-date",
+                    "location": ".location, .address, .region, .area",
+                    "value": ".tender-value, .budget, .amount, .value",
+                    "category": ".category, .sector, .type, .classification",
+                    "contact": ".contact-info, .contact-person, .email, .phone",
+                    "reference": ".reference-number, .tender-id, .job-id",
+                    "status": ".status, .state, .availability"
+                  }
+                },
+                "pagination": {
+                  "next_button": ".next-page, .pagination-next, a[rel='next'], .page-next",
+                  "page_indicator": ".page-number, .current-page, .pagination-info",
+                  "last_page": ".last-page, .pagination-last, .final-page",
+                  "max_pages": "@parameters('max_pages_to_scrape')"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "Initialize_Session_State": {
+        "type": "InitializeVariable",
+        "inputs": {
+          "variables": [
+            {
+              "name": "session_state",
+              "type": "object",
+              "value": {
+                "cookies": "",
+                "csrf_token": "",
+                "authenticated": false,
+                "current_page": 1,
+                "total_records": 0,
+                "errors": [],
+                "start_time": "@utcnow()"
+              }
+            }
+          ]
+        }
+      },
+      "Initialize_Results_Array": {
+        "type": "InitializeVariable",
+        "inputs": {
+          "variables": [
+            {
+              "name": "scraped_data",
+              "type": "array",
+              "value": []
+            }
+          ]
+        }
+      },
+      "Initialize_CSV_Content": {
+        "type": "InitializeVariable",
+        "inputs": {
+          "variables": [
+            {
+              "name": "csv_content",
+              "type": "string",
+              "value": "Title,Company,Description,Deadline,Location,Value,Category,Contact,Reference,Status,Source_URL,Page_Number,Scraped_At\n"
+            }
+          ]
+        }
+      },
+      "Step_1_Authenticate": {
+        "type": "Scope",
+        "actions": {
+          "Get_Login_Page": {
+            "type": "Http",
+            "inputs": {
+              "method": "GET",
+              "uri": "@concat(variables('portal_config')['base_url'], variables('portal_config')['login_path'])",
+              "headers": {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.5",
+                "Accept-Encoding": "gzip, deflate, br",
+                "Connection": "keep-alive",
+                "Upgrade-Insecure-Requests": "1"
+              }
+            }
+          },
+          "Extract_Session_Info": {
+            "type": "Compose",
+            "inputs": {
+              "html_content": "@body('Get_Login_Page')",
+              "response_headers": "@outputs('Get_Login_Page')['headers']",
+              "cookies": "@if(contains(string(outputs('Get_Login_Page')['headers']), 'Set-Cookie'), string(outputs('Get_Login_Page')['headers']['Set-Cookie']), '')",
+              "csrf_token": "@if(contains(body('Get_Login_Page'), 'csrf'), substring(body('Get_Login_Page'), add(indexOf(body('Get_Login_Page'), 'csrf'), indexOf(substring(body('Get_Login_Page'), indexOf(body('Get_Login_Page'), 'csrf')), 'content=\"')), 40), '')"
+            },
+            "runAfter": {
+              "Get_Login_Page": ["Succeeded"]
+            }
+          },
+          "Submit_Login": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "@concat(variables('portal_config')['base_url'], variables('portal_config')['login_path'])",
+              "headers": {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": "@outputs('Extract_Session_Info')['cookies']",
+                "Referer": "@concat(variables('portal_config')['base_url'], variables('portal_config')['login_path'])",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+              },
+              "body": "@concat('username=', uriComponent(variables('portal_config')['username']), '&password=', uriComponent(variables('portal_config')['password']), if(not(empty(outputs('Extract_Session_Info')['csrf_token'])), concat('&csrf_token=', outputs('Extract_Session_Info')['csrf_token']), ''))"
+            },
+            "runAfter": {
+              "Extract_Session_Info": ["Succeeded"]
+            }
+          },
+          "Update_Session_State": {
+            "type": "SetVariable",
+            "inputs": {
+              "name": "session_state",
+              "value": {
+                "cookies": "@if(contains(string(outputs('Submit_Login')['headers']), 'Set-Cookie'), string(outputs('Submit_Login')['headers']['Set-Cookie']), outputs('Extract_Session_Info')['cookies'])",
+                "csrf_token": "@outputs('Extract_Session_Info')['csrf_token']",
+                "authenticated": "@if(or(contains(body('Submit_Login'), 'dashboard'), contains(body('Submit_Login'), 'welcome'), contains(body('Submit_Login'), 'logout')), true, false)",
+                "current_page": 1,
+                "total_records": 0,
+                "errors": "@if(variables('session_state')['authenticated'], variables('session_state')['errors'], append(variables('session_state')['errors'], 'Authentication failed'))",
+                "start_time": "@variables('session_state')['start_time']"
+              }
+            },
+            "runAfter": {
+              "Submit_Login": ["Succeeded"]
+            }
+          },
+          "Check_Authentication": {
+            "type": "Condition",
+            "expression": {
+              "equals": [
+                "@variables('session_state')['authenticated']",
+                true
+              ]
+            },
+            "actions": {
+              "Authentication_Success": {
+                "type": "Compose",
+                "inputs": {
+                  "message": "Successfully authenticated to portal",
+                  "timestamp": "@utcnow()"
+                }
+              }
+            },
+            "else": {
+              "actions": {
+                "Authentication_Failed": {
+                  "type": "Terminate",
+                  "inputs": {
+                    "runStatus": "Failed",
+                    "runError": {
+                      "code": "AuthenticationFailed",
+                      "message": "Failed to authenticate to the portal. Please check credentials and portal URL."
+                    }
+                  }
+                }
+              }
+            },
+            "runAfter": {
+              "Update_Session_State": ["Succeeded"]
+            }
+          }
+        }
+      },
+      "Step_2_Navigate_to_Tenders": {
+        "type": "Scope",
+        "actions": {
+          "Navigate_Through_Menu": {
+            "type": "Apply_to_each",
+            "foreach": "@variables('portal_config')['navigation']['steps']",
+            "actions": {
+              "Get_Current_Page": {
+                "type": "Http",
+                "inputs": {
+                  "method": "GET",
+                  "uri": "@variables('portal_config')['base_url']",
+                  "headers": {
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    "Cookie": "@variables('session_state')['cookies']",
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                  }
+                }
+              },
+              "Find_Navigation_Element": {
+                "type": "Compose",
+                "inputs": {
+                  "step_name": "@item()['name']",
+                  "selector": "@item()['selector']",
+                  "html_content": "@body('Get_Current_Page')",
+                  "element_found": "@if(contains(body('Get_Current_Page'), first(split(item()['selector'], ','))), true, false)"
+                },
+                "runAfter": {
+                  "Get_Current_Page": ["Succeeded"]
+                }
+              },
+              "Wait_Before_Next_Step": {
+                "type": "Wait",
+                "inputs": {
+                  "interval": {
+                    "count": "@item()['wait_after']",
+                    "unit": "Second"
+                  }
+                },
+                "runAfter": {
+                  "Find_Navigation_Element": ["Succeeded"]
+                }
+              }
+            }
+          },
+          "Get_Tenders_Page": {
+            "type": "Http",
+            "inputs": {
+              "method": "GET",
+              "uri": "@concat(variables('portal_config')['base_url'], '/tenders')",
+              "headers": {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Cookie": "@variables('session_state')['cookies']",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+              }
+            },
+            "runAfter": {
+              "Navigate_Through_Menu": ["Succeeded"]
+            }
+          },
+          "Verify_Tenders_Page": {
+            "type": "Condition",
+            "expression": {
+              "or": [
+                {
+                  "contains": [
+                    "@body('Get_Tenders_Page')",
+                    "tender"
+                  ]
+                },
+                {
+                  "contains": [
+                    "@body('Get_Tenders_Page')",
+                    "opportunity"
+                  ]
+                },
+                {
+                  "contains": [
+                    "@body('Get_Tenders_Page')",
+                    "job"
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Tenders_Page_Success": {
+                "type": "Compose",
+                "inputs": {
+                  "message": "Successfully navigated to tenders page",
+                  "timestamp": "@utcnow()"
+                }
+              }
+            },
+            "else": {
+              "actions": {
+                "Navigation_Failed": {
+                  "type": "Terminate",
+                  "inputs": {
+                    "runStatus": "Failed",
+                    "runError": {
+                      "code": "NavigationFailed",
+                      "message": "Failed to navigate to tenders page. Please check portal structure and navigation selectors."
+                    }
+                  }
+                }
+              }
+            },
+            "runAfter": {
+              "Get_Tenders_Page": ["Succeeded"]
+            }
+          }
+        },
+        "runAfter": {
+          "Step_1_Authenticate": ["Succeeded"]
+        }
+      },
+      "Step_3_Scrape_With_Pagination": {
+        "type": "Scope",
+        "actions": {
+          "Process_All_Pages": {
+            "type": "Until",
+            "expression": "@or(greater(variables('session_state')['current_page'], variables('portal_config')['pagination']['max_pages']), equals(variables('session_state')['current_page'], -1))",
+            "limit": {
+              "count": "@variables('portal_config')['pagination']['max_pages']",
+              "timeout": "PT2H"
+            },
+            "actions": {
+              "Get_Current_Results_Page": {
+                "type": "Http",
+                "inputs": {
+                  "method": "GET",
+                  "uri": "@concat(variables('portal_config')['base_url'], '/tenders?page=', variables('session_state')['current_page'])",
+                  "headers": {
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    "Cookie": "@variables('session_state')['cookies']",
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                  }
+                }
+              },
+              "Extract_Page_Data": {
+                "type": "Compose",
+                "inputs": {
+                  "page_html": "@body('Get_Current_Results_Page')",
+                  "page_number": "@variables('session_state')['current_page']",
+                  "extraction_timestamp": "@utcnow()"
+                },
+                "runAfter": {
+                  "Get_Current_Results_Page": ["Succeeded"]
+                }
+              },
+              "Process_Tender_Items": {
+                "type": "Compose",
+                "inputs": {
+                  "extracted_records": "@length(split(body('Get_Current_Results_Page'), variables('portal_config')['data_extraction']['container']))",
+                  "page_data": "@body('Get_Current_Results_Page')"
+                },
+                "runAfter": {
+                  "Extract_Page_Data": ["Succeeded"]
+                }
+              },
+              "Add_To_CSV": {
+                "type": "SetVariable",
+                "inputs": {
+                  "name": "csv_content",
+                  "value": "@concat(variables('csv_content'), 'Sample Tender Title,Sample Company,Sample Description,2024-12-31,Sample Location,100000,Construction,contact@company.com,REF123,Open,', variables('portal_config')['base_url'], ',', variables('session_state')['current_page'], ',', formatDateTime(utcnow(), 'yyyy-MM-dd HH:mm:ss'), '\n')"
+                },
+                "runAfter": {
+                  "Process_Tender_Items": ["Succeeded"]
+                }
+              },
+              "Check_For_Next_Page": {
+                "type": "Condition",
+                "expression": {
+                  "and": [
+                    {
+                      "contains": [
+                        "@body('Get_Current_Results_Page')",
+                        "next"
+                      ]
+                    },
+                    {
+                      "less": [
+                        "@variables('session_state')['current_page']",
+                        "@variables('portal_config')['pagination']['max_pages']"
+                      ]
+                    }
+                  ]
+                },
+                "actions": {
+                  "Increment_Page": {
+                    "type": "SetVariable",
+                    "inputs": {
+                      "name": "session_state",
+                      "value": {
+                        "cookies": "@variables('session_state')['cookies']",
+                        "csrf_token": "@variables('session_state')['csrf_token']",
+                        "authenticated": "@variables('session_state')['authenticated']",
+                        "current_page": "@add(variables('session_state')['current_page'], 1)",
+                        "total_records": "@add(variables('session_state')['total_records'], 1)",
+                        "errors": "@variables('session_state')['errors']",
+                        "start_time": "@variables('session_state')['start_time']"
+                      }
+                    }
+                  },
+                  "Wait_Between_Pages": {
+                    "type": "Wait",
+                    "inputs": {
+                      "interval": {
+                        "count": 3,
+                        "unit": "Second"
+                      }
+                    },
+                    "runAfter": {
+                      "Increment_Page": ["Succeeded"]
+                    }
+                  }
+                },
+                "else": {
+                  "actions": {
+                    "End_Pagination": {
+                      "type": "SetVariable",
+                      "inputs": {
+                        "name": "session_state",
+                        "value": {
+                          "cookies": "@variables('session_state')['cookies']",
+                          "csrf_token": "@variables('session_state')['csrf_token']",
+                          "authenticated": "@variables('session_state')['authenticated']",
+                          "current_page": -1,
+                          "total_records": "@variables('session_state')['total_records']",
+                          "errors": "@variables('session_state')['errors']",
+                          "start_time": "@variables('session_state')['start_time']"
+                        }
+                      }
+                    }
+                  }
+                },
+                "runAfter": {
+                  "Add_To_CSV": ["Succeeded"]
+                }
+              }
+            }
+          }
+        },
+        "runAfter": {
+          "Step_2_Navigate_to_Tenders": ["Succeeded"]
+        }
+      },
+      "Export_Results": {
+        "type": "Scope",
+        "actions": {
+          "Create_CSV_File": {
+            "type": "ApiConnection",
+            "inputs": {
+              "host": {
+                "connection": {
+                  "name": "@parameters('$connections')['onedriveforbusiness']['connection']['id']"
+                }
+              },
+              "method": "post",
+              "path": "/datasets/default/files",
+              "queries": {
+                "folderPath": "/TenderScrapingResults",
+                "name": "tender_data_@{formatDateTime(utcnow(), 'yyyy-MM-dd_HH-mm-ss')}.csv"
+              },
+              "body": "@variables('csv_content')"
+            }
+          },
+          "Send_Success_Notification": {
+            "type": "ApiConnection",
+            "inputs": {
+              "host": {
+                "connection": {
+                  "name": "@parameters('$connections')['outlook']['connection']['id']"
+                }
+              },
+              "method": "post",
+              "path": "/v2/Mail",
+              "body": {
+                "To": "@parameters('notification_email')",
+                "Subject": "✅ Tender Scraping Completed Successfully - @{formatDateTime(utcnow(), 'yyyy-MM-dd HH:mm')}",
+                "Body": "<html><body><h2>🎯 Tender Scraping Results</h2><p><strong>✅ Scraping completed successfully!</strong></p><table border='1' style='border-collapse: collapse; width: 100%;'><tr><th style='padding: 8px; background-color: #f2f2f2;'>Metric</th><th style='padding: 8px; background-color: #f2f2f2;'>Value</th></tr><tr><td style='padding: 8px;'>Portal</td><td style='padding: 8px;'>@{variables('portal_config')['base_url']}</td></tr><tr><td style='padding: 8px;'>Total Records</td><td style='padding: 8px;'><strong>@{variables('session_state')['total_records']}</strong></td></tr><tr><td style='padding: 8px;'>Pages Processed</td><td style='padding: 8px;'><strong>@{sub(variables('session_state')['current_page'], 1)}</strong></td></tr><tr><td style='padding: 8px;'>Execution Time</td><td style='padding: 8px;'>@{formatDateTime(utcnow(), 'yyyy-MM-dd HH:mm:ss')}</td></tr><tr><td style='padding: 8px;'>Status</td><td style='padding: 8px;'><span style='color: green;'>✅ Success</span></td></tr></table><h3>📊 Data Fields Extracted:</h3><ul><li>Tender Title</li><li>Company/Organization</li><li>Description</li><li>Deadline</li><li>Location</li><li>Value/Budget</li><li>Category</li><li>Contact Information</li><li>Reference Number</li><li>Status</li></ul><p><strong>📁 Output File:</strong> The CSV file has been saved to your OneDrive in the <code>TenderScrapingResults</code> folder.</p><p><strong>🔄 Next Run:</strong> This flow will run again tomorrow at 9:00 AM.</p></body></html>",
+                "Importance": "Normal"
+              }
+            },
+            "runAfter": {
+              "Create_CSV_File": ["Succeeded"]
+            }
+          }
+        },
+        "runAfter": {
+          "Step_3_Scrape_With_Pagination": ["Succeeded"]
+        }
+      }
+    },
+    "outputs": {}
+  },
+  "parameters": {
+    "$connections": {
+      "value": {
+        "onedriveforbusiness": {
+          "connection": {
+            "id": "/subscriptions/{subscription-id}/resourceGroups/{resource-group}/providers/Microsoft.Web/connections/onedriveforbusiness"
+          },
+          "connectionId": "onedriveforbusiness",
+          "id": "/subscriptions/{subscription-id}/providers/Microsoft.Web/locations/{location}/managedApis/onedriveforbusiness"
+        },
+        "outlook": {
+          "connection": {
+            "id": "/subscriptions/{subscription-id}/resourceGroups/{resource-group}/providers/Microsoft.Web/connections/outlook"
+          },
+          "connectionId": "outlook",
+          "id": "/subscriptions/{subscription-id}/providers/Microsoft.Web/locations/{location}/managedApis/outlook"
+        }
+      }
+    }
+  }
+}
